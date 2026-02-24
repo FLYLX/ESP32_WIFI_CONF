@@ -70,6 +70,7 @@ static TaskHandle_t wifi_switch_task_handle = NULL;
 static bool wifi_initialized = false;
 static esp_netif_t *ap_netif = NULL;
 static esp_netif_t *sta_netif = NULL;
+static char device_ip[16] = {0};
 
 static void wifi_switch_task(void *pvParameters);
 void trigger_wifi_switch(const char *ssid, const char *password);
@@ -80,6 +81,7 @@ void wifi_init_ap(void);
 esp_err_t wifi_init_sta(const char *ssid, const char *password);
 void wifi_stop_sta(void);
 void wifi_stop_ap(void);
+static httpd_handle_t start_webserver(void);
 
 esp_err_t save_wifi_config(const char *ssid, const char *password)
 {
@@ -275,7 +277,14 @@ static void event_handler(void* arg, esp_event_base_t event_base,
         ESP_LOGI(TAG, "connect to the AP fail");
     } else if (event_base == IP_EVENT && event_id == IP_EVENT_STA_GOT_IP) {
         ip_event_got_ip_t* event = (ip_event_got_ip_t*) event_data;
+        sprintf(device_ip, IPSTR, IP2STR(&event->ip_info.ip));
         ESP_LOGI(TAG, "got ip:" IPSTR, IP2STR(&event->ip_info.ip));
+        ESP_LOGI(TAG, "========================================");
+        ESP_LOGI(TAG, "WiFi Connected Successfully!");
+        ESP_LOGI(TAG, "Device IP: " IPSTR, IP2STR(&event->ip_info.ip));
+        ESP_LOGI(TAG, "Gateway: " IPSTR, IP2STR(&event->ip_info.gw));
+        ESP_LOGI(TAG, "Netmask: " IPSTR, IP2STR(&event->ip_info.netmask));
+        ESP_LOGI(TAG, "========================================");
         s_retry_num = 0;
         wifi_sta_connected = true;
         xEventGroupSetBits(s_wifi_event_group, WIFI_CONNECTED_BIT);
@@ -400,6 +409,13 @@ esp_err_t wifi_init_sta(const char *ssid, const char *password)
         ESP_LOGI(TAG, "Connecting to open WiFi: %s", ssid);
     }
 
+    // Ensure WiFi is initialized before setting mode
+    if (!wifi_initialized) {
+        wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
+        ESP_ERROR_CHECK(esp_wifi_init(&cfg));
+        wifi_initialized = true;
+    }
+    
     ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
     ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_STA, &wifi_config));
     ESP_ERROR_CHECK(esp_wifi_start());
@@ -459,6 +475,10 @@ static void wifi_switch_task(void *pvParameters)
     if (ret == ESP_OK) {
         ESP_LOGI(TAG, "Successfully connected to WiFi in STA mode");
         ESP_LOGI(TAG, "Device is now running in STA mode");
+        
+        ESP_LOGI(TAG, "Starting HTTP server in STA mode...");
+        start_webserver();
+        ESP_LOGI(TAG, "HTTP server started. You can access the device at http://%s", device_ip);
     } else {
         ESP_LOGW(TAG, "Failed to connect to WiFi, switching back to AP mode");
         clear_wifi_config();
@@ -775,23 +795,17 @@ app_main(void)
     ret = load_wifi_config(saved_ssid, sizeof(saved_ssid), saved_password, sizeof(saved_password));
     if (ret == ESP_OK) {
         has_saved_config = true;
-        ESP_LOGI(TAG, "Found saved WiFi config, attempting to connect...");
+        ESP_LOGI(TAG, "Found saved WiFi config");
     } else {
-        ESP_LOGI(TAG, "No saved WiFi config found, starting in AP mode");
+        ESP_LOGI(TAG, "No saved WiFi config found");
     }
 
-    if (has_saved_config) {
-        ret = wifi_init_sta(saved_ssid, saved_password);
-        if (ret == ESP_OK) {
-            ESP_LOGI(TAG, "Successfully connected to WiFi in STA mode");
-            ESP_LOGI(TAG, "Device is now running in STA mode");
-            return;
-        } else {
-            ESP_LOGW(TAG, "Failed to connect to WiFi, switching to AP mode");
-            clear_wifi_config();
-        }
-    }
-
+    // Always start in AP mode first for 20 seconds config time
+    ESP_LOGI(TAG, "========================================");
+    ESP_LOGI(TAG, "Starting in AP mode for 20 seconds config time");
+    ESP_LOGI(TAG, "After 20s, will attempt to connect to saved WiFi");
+    ESP_LOGI(TAG, "========================================");
+    
     ESP_LOGI(TAG, "ESP_WIFI_MODE_AP");
     wifi_init_ap();
 
@@ -801,4 +815,80 @@ app_main(void)
 
     ESP_LOGI(TAG, "Setup complete. Connect to AP '%s' with password '%s' and open http://192.168.4.1 to configure WiFi.",
              EXAMPLE_ESP_WIFI_SSID, EXAMPLE_ESP_WIFI_PASS);
+    
+    // Wait 20 seconds for user configuration
+    for (int i = 20; i > 0; i--) {
+        ESP_LOGI(TAG, "Config time remaining: %d seconds", i);
+        vTaskDelay(pdMS_TO_TICKS(1000));
+        
+        // Check if user has configured WiFi during this time
+        // Only check for new configuration (not existing saved config)
+        char check_ssid[33] = {0};
+        char check_password[64] = {0};
+        if (load_wifi_config(check_ssid, sizeof(check_ssid), check_password, sizeof(check_password)) == ESP_OK) {
+            if (strlen(check_ssid) > 0) {
+                // Check if this is a NEW configuration (not the one we already knew about)
+                bool is_new_config = false;
+                if (!has_saved_config || strcmp(check_ssid, saved_ssid) != 0) {
+                    is_new_config = true;
+                }
+                
+                if (is_new_config) {
+                    ESP_LOGI(TAG, "User has configured WiFi during config time, checking connection...");
+                    
+                    wifi_stop_ap();
+                    ret = wifi_init_sta(check_ssid, check_password);
+                    if (ret == ESP_OK) {
+                        ESP_LOGI(TAG, "Successfully connected to WiFi in STA mode");
+                        ESP_LOGI(TAG, "Device is now running in STA mode");
+                        
+                        ESP_LOGI(TAG, "Starting HTTP server in STA mode...");
+                        start_webserver();
+                        ESP_LOGI(TAG, "HTTP server started. You can access the device at http://%s", device_ip);
+                        
+                        return;
+                    } else {
+                        ESP_LOGW(TAG, "Failed to connect to configured WiFi, returning to AP mode");
+                        wifi_init_ap();
+                        dns_server_init();
+                        start_webserver();
+                        ESP_LOGI(TAG, "Returned to AP mode. Connect to AP '%s' with password '%s' and open http://192.168.4.1 to configure WiFi.",
+                                 EXAMPLE_ESP_WIFI_SSID, EXAMPLE_ESP_WIFI_PASS);
+                    }
+                }
+            }
+        }
+    }
+    
+    // 20 seconds timeout, attempt to connect to saved WiFi
+    ESP_LOGI(TAG, "========================================");
+    ESP_LOGI(TAG, "Config time timeout (20s)");
+    
+    if (has_saved_config) {
+        ESP_LOGI(TAG, "Attempting to connect to saved WiFi config...");
+        
+        wifi_stop_ap();
+        ret = wifi_init_sta(saved_ssid, saved_password);
+        if (ret == ESP_OK) {
+            ESP_LOGI(TAG, "Successfully connected to WiFi in STA mode");
+            ESP_LOGI(TAG, "Device is now running in STA mode");
+            
+            ESP_LOGI(TAG, "Starting HTTP server in STA mode...");
+            start_webserver();
+            ESP_LOGI(TAG, "HTTP server started. You can access the device at http://%s", device_ip);
+            
+            return;
+        } else {
+            ESP_LOGW(TAG, "Failed to connect to saved WiFi, returning to AP mode");
+            wifi_init_ap();
+            dns_server_init();
+            start_webserver();
+            ESP_LOGI(TAG, "Returned to AP mode. Connect to AP '%s' with password '%s' and open http://192.168.4.1 to configure WiFi.",
+                     EXAMPLE_ESP_WIFI_SSID, EXAMPLE_ESP_WIFI_PASS);
+        }
+    } else {
+        ESP_LOGI(TAG, "No saved WiFi config found, remaining in AP mode");
+    }
+    
+    ESP_LOGI(TAG, "========================================");
 }
