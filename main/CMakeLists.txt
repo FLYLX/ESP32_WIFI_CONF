@@ -1,4 +1,4 @@
-idf_component_register(SRCS "main.c" "gatt_svr.c"
+idf_component_register(SRCS "dns_server.c" "http_server.c" "nvs_manager.c" "wifi_manager.c" "main.c" "gatt_svr.c"
                     INCLUDE_DIRS ".")
 
 # SPIFFS support
