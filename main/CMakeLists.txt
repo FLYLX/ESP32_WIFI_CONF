@@ -1,5 +1,5 @@
-idf_component_register(SRCS "../provisioning/dns_server.c" "../provisioning/http_server.c" "../provisioning/nvs_manager.c" "../provisioning/wifi_manager.c" "main.c" "gatt_svr.c"
-                    INCLUDE_DIRS "." "../provisioning")
+idf_component_register(SRCS "../provisioning/dns_server.c" "../provisioning/http_server.c" "../provisioning/nvs_manager.c" "../provisioning/wifi_manager.c" "../ble/ble_client.c" "main.c" "gatt_svr.c"
+                    INCLUDE_DIRS "." "../provisioning" "../ble")
 
 # SPIFFS support
 set(WEB_SRC_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../spiffs_image)

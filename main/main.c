@@ -26,9 +26,27 @@
 #include "nvs_manager.h"
 #include "http_server.h"
 #include "dns_server.h"
+#include "ble_client.h"
 
 static const char *TAG = "wifi_prph_coex";
 extern char device_ip[16];
+
+static void ble_scan_task(void *pvParameters)
+{
+    ESP_LOGI(TAG, "Starting BLE scan task");
+    
+    vTaskDelay(pdMS_TO_TICKS(2000));
+    
+    while (1) {
+        ESP_LOGI(TAG, "Starting BLE scan for 5 seconds...");
+        int ret = ble_client_start_scan(NULL, 5000);
+        if (ret != 0) {
+            ESP_LOGE(TAG, "Failed to start BLE scan: %d", ret);
+        }
+        
+        vTaskDelay(pdMS_TO_TICKS(10000));
+    }
+}
 
 void
 app_main(void)
@@ -44,6 +62,13 @@ app_main(void)
 
     ESP_ERROR_CHECK(esp_netif_init());
     ESP_ERROR_CHECK(esp_event_loop_create_default());
+
+    ret = ble_client_init();
+    if (ret != 0) {
+        ESP_LOGE(TAG, "Failed to initialize BLE client");
+    } else {
+        ESP_LOGI(TAG, "BLE client initialized successfully");
+    }
 
     ret = spiffs_init();
     if (ret != ESP_OK) {
@@ -77,6 +102,9 @@ app_main(void)
 
     ESP_LOGI(TAG, "Setup complete. Connect to AP '%s' with password '%s' and open http://192.168.4.1 to configure WiFi.",
              EXAMPLE_ESP_WIFI_SSID, EXAMPLE_ESP_WIFI_PASS);
+    
+    xTaskCreate(ble_scan_task, "ble_scan", 4096, NULL, 5, NULL);
+    ESP_LOGI(TAG, "BLE scan task created");
     
     for (int i = 20; i > 0; i--) {
         ESP_LOGI(TAG, "Config time remaining: %d seconds", i);
